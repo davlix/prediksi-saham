@@ -11,7 +11,9 @@
 
     <style>
         /* Gaya umum: font, loader, dan tombol periode */
-        body { font-family: 'Inter', sans-serif; }
+        body {
+            font-family: 'Inter', sans-serif;
+        }
         .loader {
             border-top-color: #3498db;
             -webkit-animation: spin 1s linear infinite;
@@ -36,11 +38,6 @@
         .period-btn:not(.active):hover {
             background-color: rgba(255, 255, 255, 0.1);
         }
-        #predictButton:disabled {
-            cursor: not-allowed;
-            background-color: #4b5563; /* gray-600 */
-            opacity: 0.7;
-        }
     </style>
 </head>
 <body class="bg-gray-900 text-white flex items-center justify-center min-h-screen p-4">
@@ -48,7 +45,7 @@
     <div class="w-full max-w-4xl bg-gray-800 rounded-2xl shadow-lg p-6 md:p-8">
         
         <div class="text-center mb-8">
-            <h1 class="text-3xl md:text-4xl font-bold text-cyan-400">Prediksi Tren Saham</h1>
+            <h1 class="text-3xl md:text-4xl font-bold text-cyan-400">Teman Invest</h1>
             <p class="text-gray-400 mt-2">Masukkan simbol saham (dari Yahoo Finance) untuk memprediksi tren ke depan berdasarkan data 5 tahun.</p>
         </div>
 
@@ -60,9 +57,10 @@
         </div>
 
         <div class="mb-6">
-            <label class="block text-sm font-medium text-gray-400 mb-2 text-center">Pilih Jangka Waktu Prediksi:</label>
+            <label class="block text-sm font-medium text-gray-400 mb-2 text-center">Pilih Jangka Waktu Prediksi (Akurasi Terbaik 1 hari kedepan) :</label>
             <div id="periodSelector" class="flex justify-center bg-gray-700 rounded-lg p-1 max-w-sm mx-auto">
-                <button data-days="30" class="period-btn flex-1 py-2 px-4 rounded-md text-sm font-semibold transition-colors duration-200 active">30 Hari</button>
+                <button data-days="1" class="period-btn flex-1 py-2 px-4 rounded-md text-sm font-semibold transition-colors duration-200 active">1 Hari</button>
+                <button data-days="30" class="period-btn flex-1 py-2 px-4 rounded-md text-sm font-semibold transition-colors duration-200">30 Hari</button>
                 <button data-days="365" class="period-btn flex-1 py-2 px-4 rounded-md text-sm font-semibold transition-colors duration-200">1 Tahun</button>
                 <button data-days="1825" class="period-btn flex-1 py-2 px-4 rounded-md text-sm font-semibold transition-colors duration-200">5 Tahun</button>
             </div>
@@ -72,10 +70,6 @@
             <div id="predictionSummary" class="text-center p-5 mb-6 rounded-xl bg-gray-700/50">
                 <p id="predictionPeriodText" class="text-lg text-gray-400 mb-1"></p>
                 <div id="trendResult" class="text-3xl font-bold flex items-center justify-center gap-2"></div>
-                <div class="mt-4 pt-4 border-t border-gray-600 flex flex-col md:flex-row justify-center items-center gap-2 md:gap-6 text-sm text-gray-400">
-                    <div id="modelEvaluationR2" title="Seberapa cocok model dengan data historis. Lebih tinggi lebih baik."></div>
-                    <div id="modelEvaluationRMSE" title="Rata-rata kesalahan prediksi model dalam mata uang. Lebih kecil lebih baik."></div>
-                </div>
             </div>
 
             <div class="bg-gray-900/50 rounded-lg p-4 h-96">
@@ -90,7 +84,7 @@
             <div class="loader ease-linear rounded-full border-4 border-t-4 border-gray-200 h-12 w-12"></div>
             <p class="ml-4">Menganalisis data 5 tahun...</p>
         </div>
-         <div id="error" class="hidden text-center py-10 text-red-400 bg-red-900/20 rounded-lg" aria-live="polite"></div>
+         <div id="error" class="hidden text-center py-10 text-red-400 bg-red-900/20 rounded-lg"></div>
     </div>
 
     <script>
@@ -105,108 +99,101 @@
         const predictionPeriodText = document.getElementById('predictionPeriodText');
         const trendResult = document.getElementById('trendResult');
         const stockChartCanvas = document.getElementById('stockChart');
-        // DOM BARU
-        const modelEvaluationR2 = document.getElementById('modelEvaluationR2');
-        const modelEvaluationRMSE = document.getElementById('modelEvaluationRMSE');
 
         let myChart = null;
-        let currentTickerData = null;
-        let currentTicker = '';
 
+        // Event untuk tombol dan input
         predictButton.addEventListener('click', handlePrediction);
         tickerInput.addEventListener('keyup', (event) => {
             if (event.key === 'Enter') handlePrediction();
         });
 
+        // Toggle tombol periode aktif
         periodButtons.forEach(button => {
             button.addEventListener('click', () => {
-                if (!currentTickerData) return;
                 periodButtons.forEach(btn => btn.classList.remove('active'));
                 button.classList.add('active');
-                const predictionDays = parseInt(button.dataset.days, 10);
-                displayResults(currentTicker, currentTickerData, predictionDays); 
             });
         });
 
+        /**
+         * Mengambil data historis 5 tahun dari Yahoo Finance (via proxy CORS),
+         * melakukan regresi polinomial derajat 2 (least squares),
+         * dan menghasilkan prediksi harga untuk periode yang dipilih.
+         */
         async function handlePrediction() {
             const ticker = tickerInput.value.trim().toUpperCase();
             if (!ticker) {
                 showError("Silakan masukkan simbol saham.");
                 return;
             }
-            setLoadingState(true);
+
+            const selectedButton = document.querySelector('.period-btn.active');
+            const predictionDays = parseInt(selectedButton.dataset.days, 10);
+
+            // Reset tampilan
+            hideError();
+            resultArea.classList.add('hidden');
+            initialMessage.classList.add('hidden');
+            loader.classList.remove('hidden');
+            if (myChart) myChart.destroy();
+
             try {
-                if (ticker !== currentTicker) {
-                    currentTickerData = await fetchAndProcessStockData(ticker);
-                    currentTicker = ticker;
+                // Ambil data historis 5 tahun (interval harian) dari Yahoo Finance melalui allorigins (proxy CORS)
+                const proxyUrl = `https://api.allorigins.win/get?url=${encodeURIComponent(`https://query1.finance.yahoo.com/v8/finance/chart/${ticker}?range=5y&interval=1d`)}`;
+                const response = await fetch(proxyUrl);
+                const data = await response.json();
+                
+                const chartData = JSON.parse(data.contents);
+
+                if (!chartData.chart.result || chartData.chart.error) {
+                    throw new Error(chartData.chart.error ? chartData.chart.error.description : 'Simbol saham tidak ditemukan atau data tidak tersedia.');
                 }
-                const selectedButton = document.querySelector('.period-btn.active');
-                const predictionDays = parseInt(selectedButton.dataset.days, 10);
-                displayResults(currentTicker, currentTickerData, predictionDays);
+                
+                const result = chartData.chart.result[0];
+                const timestamps = result.timestamp;
+                const prices = result.indicators.quote[0].close;
+
+                // Susun data historis (x = tanggal, y = harga penutupan); buang nilai null
+                const historicalData = timestamps.map((ts, i) => ({
+                    x: new Date(ts * 1000),
+                    y: prices[i]
+                })).filter(point => point.y !== null);
+
+                if (historicalData.length < 10) {
+                    throw new Error('Data historis tidak cukup untuk membuat prediksi.');
+                }
+
+                // Regresi polinomial derajat 2 (kuadratik) berbasis indeks waktu (0..n-1)
+                const coeffs = polynomialRegression(historicalData, 2);
+                
+                // Bangun data prediksi untuk jumlah hari yang dipilih
+                const lastHistoricalDate = historicalData[historicalData.length - 1].x;
+                const predictionData = [];
+                const n = historicalData.length;
+                for (let i = 1; i <= predictionDays; i++) {
+                    const futureDate = new Date(lastHistoricalDate);
+                    futureDate.setDate(lastHistoricalDate.getDate() + i);
+                    const x = n + i - 1; // indeks ke depan
+                    const predictedPrice = coeffs[0] + coeffs[1] * x + coeffs[2] * x * x;
+                    predictionData.push({ x: futureDate, y: predictedPrice });
+                }
+
+                displayResults(ticker, historicalData, predictionData, predictionDays);
+
             } catch (err) {
                 console.error(err);
                 showError(`Terjadi kesalahan: ${err.message}`);
-                currentTickerData = null;
-                currentTicker = '';
             } finally {
-                setLoadingState(false);
+                loader.classList.add('hidden');
             }
         }
 
-        async function fetchAndProcessStockData(ticker) {
-            const proxyUrl = `https://api.allorigins.win/get?url=${encodeURIComponent(`https://query1.finance.yahoo.com/v8/finance/chart/${ticker}?range=5y&interval=1d`)}`;
-            const response = await fetch(proxyUrl);
-            if (!response.ok) throw new Error('Gagal menghubungi proxy API.');
-            
-            const data = await response.json();
-            const chartData = JSON.parse(data.contents);
-
-            if (!chartData.chart.result || chartData.chart.error) {
-                throw new Error(chartData.chart.error ? chartData.chart.error.description : 'Simbol saham tidak valid atau data tidak tersedia.');
-            }
-            
-            const result = chartData.chart.result[0];
-            const timestamps = result.timestamp;
-            const prices = result.indicators.quote[0].close;
-
-            const historicalData = timestamps
-                .map((ts, i) => ({ x: new Date(ts * 1000), y: prices[i] }))
-                .filter(point => point.y !== null);
-
-            if (historicalData.length < 10) {
-                throw new Error('Data historis tidak cukup untuk membuat prediksi.');
-            }
-
-            const coeffs = polynomialRegression(historicalData, 2);
-            // FUNGSI BARU dipanggil di sini
-            const evaluation = calculateModelEvaluation(historicalData, coeffs);
-
-            return { historicalData, coeffs, evaluation };
-        }
-        
         /**
-         * FUNGSI BARU: Menghitung metrik evaluasi model (R-squared dan RMSE).
+         * Regresi polinomial sederhana menggunakan metode kuadrat terkecil (normal equations).
+         * Menyelesaikan sistem linear dengan eliminasi Gauss untuk mendapatkan koefisien.
+         * @returns Array koefisien [c, b, a] untuk derajat 2 (y = a*x^2 + b*x + c)
          */
-        function calculateModelEvaluation(historicalData, coeffs) {
-            const y_actual = historicalData.map(p => p.y);
-            const n = y_actual.length;
-
-            const y_predicted = historicalData.map((_, i) => coeffs[0] + coeffs[1] * i + coeffs[2] * i * i);
-
-            // Hitung R-squared (R²)
-            const y_mean = y_actual.reduce((a, b) => a + b, 0) / n;
-            const ss_total = y_actual.map(y => (y - y_mean) ** 2).reduce((a, b) => a + b, 0);
-            const ss_residual = y_actual.map((y, i) => (y - y_predicted[i]) ** 2).reduce((a, b) => a + b, 0);
-            const r2 = 1 - (ss_residual / ss_total);
-
-            // Hitung Root Mean Squared Error (RMSE)
-            const mse = ss_residual / n;
-            const rmse = Math.sqrt(mse);
-
-            return { r2, rmse };
-        }
-
-
         function polynomialRegression(data, degree) {
             const n = data.length;
             const x = data.map((_, i) => i);
@@ -221,6 +208,7 @@
                 B[i] = x.reduce((sum, xi, k) => sum + Math.pow(xi, i) * y[k], 0);
             }
 
+            // Eliminasi Gauss untuk menyelesaikan A*X = B
             for (let i = 0; i <= degree; i++) {
                 let maxRow = i;
                 for (let k = i + 1; k <= degree; k++) {
@@ -228,7 +216,6 @@
                 }
                 [A[i], A[maxRow]] = [A[maxRow], A[i]];
                 [B[i], B[maxRow]] = [B[maxRow], B[i]];
-
                 for (let k = i + 1; k <= degree; k++) {
                     const factor = A[k][i] / A[i][i];
                     for (let j = i; j <= degree; j++) A[k][j] -= factor * A[i][j];
@@ -242,75 +229,85 @@
                 for (let j = i + 1; j <= degree; j++) sum += A[i][j] * X[j];
                 X[i] = (B[i] - sum) / A[i][i];
             }
-            return X;
+            return X; // [c, b, a] untuk derajat 2
         }
 
-        function displayResults(ticker, data, predictionDays) {
-            const { historicalData, coeffs, evaluation } = data;
-            const n = historicalData.length;
-
-            const lastHistoricalDate = historicalData[n - 1].x;
-            const predictionData = [];
-            for (let i = 1; i <= predictionDays; i++) {
-                const futureDate = new Date(lastHistoricalDate);
-                futureDate.setDate(lastHistoricalDate.getDate() + i);
-                const x = n + i - 1;
-                const predictedPrice = coeffs[0] + coeffs[1] * x + coeffs[2] * x * x;
-                predictionData.push({ x: futureDate, y: predictedPrice });
+        /**
+         * Menampilkan ringkasan tren (naik/menurun) dan menggambar grafik
+         * data historis + garis prediksi menggunakan Chart.js.
+         */
+        function displayResults(ticker, historicalData, predictionData, predictionDays) {
+            let periodString;
+            if (predictionDays === 1) {
+                periodString = '1 Hari';
+            } else if (predictionDays === 365) {
+                periodString = '1 Tahun';
+            } else if (predictionDays === 1825) {
+                periodString = '5 Tahun';
+            } else {
+                periodString = `${predictionDays} Hari`;
             }
-
-            const trendlineData = historicalData.map((_, i) => {
-                const predictedPrice = coeffs[0] + coeffs[1] * i + coeffs[2] * i * i;
-                return { x: historicalData[i].x, y: predictedPrice };
-            });
-
-            let periodString = `${predictionDays} Hari`;
-            if (predictionDays === 365) periodString = '1 Tahun';
-            else if (predictionDays === 1825) periodString = '5 Tahun';
             
             predictionPeriodText.innerHTML = `Prediksi Tren ${periodString} untuk <span class="font-bold text-white">${ticker}</span>`;
             
-            const lastHistoricalPrice = historicalData[n - 1].y;
+            const lastHistoricalPrice = historicalData[historicalData.length - 1].y;
             const lastPredictedPrice = predictionData[predictionData.length - 1].y;
 
+            // Tentukan arah tren berdasarkan harga terakhir vs prediksi terakhir
             if (lastPredictedPrice > lastHistoricalPrice) {
                 trendResult.innerHTML = `<svg xmlns="http://www.w3.org/2000/svg" class="h-8 w-8 text-green-400" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M13 7l5 5m0 0l-5 5m5-5H6" /></svg><span class="text-green-400">Naik</span>`;
             } else {
                  trendResult.innerHTML = `<svg xmlns="http://www.w3.org/2000/svg" class="h-8 w-8 text-red-400" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M13 17l-5-5m0 0l5-5m-5 5h12" /></svg><span class="text-red-400">Menurun</span>`;
             }
 
-            // TAMPILKAN HASIL EVALUASI
-            modelEvaluationR2.innerHTML = `Akurasi Model (R²): <span class="font-bold text-white">${(evaluation.r2 * 100).toFixed(2)}%</span>`;
-            modelEvaluationRMSE.innerHTML = `Kesalahan Prediksi (RMSE): <span class="font-bold text-white">${new Intl.NumberFormat('id-ID', { style: 'currency', currency: 'IDR', minimumFractionDigits: 0 }).format(evaluation.rmse)}</span>`;
-
-            if (myChart) myChart.destroy();
-
+            // Gambar grafik garis: data historis (biru) dan prediksi (hijau putus-putus)
             const ctx = stockChartCanvas.getContext('2d');
             myChart = new Chart(ctx, {
                 type: 'line',
                 data: {
                     datasets: [
-                        { label: 'Harga Historis (5 Tahun)', data: historicalData, borderColor: 'rgba(59, 130, 246, 0.8)', backgroundColor: 'rgba(59, 130, 246, 0.1)', borderWidth: 2, pointRadius: 0, tension: 0.1, fill: true, },
-                        { label: 'Garis Tren (Regresi)', data: trendlineData, borderColor: 'rgba(255, 165, 0, 0.7)', borderWidth: 2, pointRadius: 0, borderDash: [3, 3], },
-                        { label: `Prediksi (${periodString})`, data: [trendlineData[trendlineData.length - 1], ...predictionData], borderColor: 'rgba(22, 163, 74, 0.9)', borderWidth: 3, pointRadius: 0, borderDash: [5, 5], }
+                        {
+                            label: 'Harga Historis (5 Tahun)',
+                            data: historicalData,
+                            borderColor: 'rgba(59, 130, 246, 0.8)',
+                            backgroundColor: 'rgba(59, 130, 246, 0.1)',
+                            borderWidth: 2,
+                            pointRadius: 0,
+                            tension: 0.1,
+                            fill: true,
+                        },
+                        {
+                            label: `Prediksi Polinomial (${periodString})`,
+                            data: [historicalData[historicalData.length - 1], ...predictionData],
+                            borderColor: 'rgba(22, 163, 74, 0.9)',
+                            borderWidth: 3,
+                            pointRadius: 0,
+                            borderDash: [5, 5],
+                        }
                     ]
                 },
                 options: {
-                    responsive: true, maintainAspectRatio: false,
+                    responsive: true,
+                    maintainAspectRatio: false,
                     scales: {
-                        x: { type: 'time', time: { unit: 'year' }, grid: { color: 'rgba(255, 255, 255, 0.1)' }, ticks: { color: 'rgba(255, 255, 255, 0.7)' } },
-                        y: { grid: { color: 'rgba(255, 255, 255, 0.1)' }, ticks: { color: 'rgba(255, 255, 255, 0.7)', callback: (value) => new Intl.NumberFormat('id-ID', { style: 'currency', currency: 'IDR', minimumFractionDigits: 0 }).format(value) } }
+                        x: {
+                            type: 'time',
+                            time: { unit: 'year' },
+                            grid: { color: 'rgba(255, 255, 255, 0.1)' },
+                            ticks: { color: 'rgba(255, 255, 255, 0.7)' }
+                        },
+                        y: {
+                            grid: { color: 'rgba(255, 255, 255, 0.1)' },
+                            ticks: {
+                                color: 'rgba(255, 255, 255, 0.7)',
+                                // Format angka sesuai lokal Indonesia
+                                callback: (value) => new Intl.NumberFormat('id-ID').format(value)
+                            }
+                        }
                     },
                     plugins: {
                         legend: { labels: { color: 'rgba(255, 255, 255, 0.8)' } },
-                        tooltip: { mode: 'index', intersect: false, callbacks: {
-                            label: (context) => {
-                                let label = context.dataset.label || '';
-                                if (label) { label += ': '; }
-                                if (context.parsed.y !== null) { label += new Intl.NumberFormat('id-ID', { style: 'currency', currency: 'IDR', minimumFractionDigits: 0 }).format(context.parsed.y); }
-                                return label;
-                            }
-                        } }
+                        tooltip: { mode: 'index', intersect: false }
                     },
                     interaction: { mode: 'nearest', axis: 'x', intersect: false }
                 }
@@ -318,21 +315,7 @@
             resultArea.classList.remove('hidden');
         }
         
-        function setLoadingState(isLoading) {
-             if (isLoading) {
-                hideError();
-                resultArea.classList.add('hidden');
-                initialMessage.classList.add('hidden');
-                loader.classList.remove('hidden');
-                predictButton.disabled = true;
-                predictButton.textContent = 'Memuat...';
-             } else {
-                loader.classList.add('hidden');
-                predictButton.disabled = false;
-                predictButton.textContent = 'Prediksi Sekarang';
-             }
-        }
-
+        // Tampilkan pesan kesalahan dan sembunyikan area lainnya
         function showError(message) {
             errorDiv.textContent = message;
             errorDiv.classList.remove('hidden');
@@ -341,6 +324,7 @@
             loader.classList.add('hidden');
         }
 
+        // Sembunyikan pesan kesalahan
         function hideError() {
             errorDiv.classList.add('hidden');
         }
